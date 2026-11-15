@@ -2,6 +2,7 @@
 const crypto = require('crypto');
 const D = require('./data.js');
 const QUESTIONS = require('./questions.js');
+const { matches, isShort } = require('./match.js');
 class GameError extends Error {}
 const MIN_PLAYERS = 2, MAX_PLAYERS = 8;
 const fail = (m) => { throw new GameError(m); };
@@ -12,7 +13,7 @@ class Game {
     this.players = []; this.nextId = 1; this.hostId = null;
     this.status = 'lobby'; this.phase = null; this.turnId = null; this.turnNo = 0;
     this.dice = 0; this.targets = []; this.q = null; this.chooserId = null; this.last = null; this.seq = 0;
-    this.goal = 6; this.qq = QUESTIONS.map(() => []); this.winnerId = null; this.log = [];
+    this.goal = 6; this.level = 'misto'; this.mode = 'scelta'; this.review = null; this.qq = QUESTIONS.hard.map(() => []); this.winnerId = null; this.log = [];
   }
   toJSON() { const o = {}; for (const k of Object.keys(this)) if (k !== 'rng') o[k] = this[k]; return o; }
   static fromJSON(obj, rng) { const g = new Game(rng); Object.assign(g, obj); return g; }
@@ -36,7 +37,7 @@ class Game {
   start() {
     if (this.status !== 'lobby') fail('Già iniziata.');
     if (this.players.length < MIN_PLAYERS) fail(`Servono almeno ${MIN_PLAYERS} giocatrici.`);
-    this.shuffle(this.players); this.status = 'playing'; this.turnNo = 0;
+    this.qq = QUESTIONS.hard.map(() => []); this.shuffle(this.players); this.status = 'playing'; this.turnNo = 0;
     this.turnId = this.players[0].id; this.beginTurn();
   }
   // ---- turni ----
@@ -46,7 +47,7 @@ class Game {
     this.turnNo++; const p = this.player(this.turnId); this.dice = 0; this.targets = []; this.q = null;
     if (p.pos === 'h' && this.hasAll(p)) { this.chooserId = this.nextActive(p.id).id; this.phase = 'finalpick'; } else this.phase = 'roll';
   }
-  endTurn() { this.turnId = this.nextActive(this.turnId).id; this.beginTurn(); }
+  endTurn() { this.review = null; this.turnId = this.nextActive(this.turnId).id; this.beginTurn(); }
   reach(start, steps, all) {
     const out = new Set();
     const go = (node, left, seen) => {
@@ -81,33 +82,68 @@ class Game {
     else if (this.phase === 'finalpick') { if (p.id !== this.chooserId) fail(this.chooserId === this.turnId ? 'Non puoi scegliere.' : 'Sceglie ' + this.player(this.chooserId).name + '.'); this.ask(c, false, true); }
     else fail('Non è il momento.');
   }
+  bank(cat) { const b = this.level === 'facile' ? QUESTIONS.easy[cat] : this.level === 'uni' ? QUESTIONS.hard[cat] : QUESTIONS.easy[cat].concat(QUESTIONS.hard[cat]); return this.mode === 'scritta' ? b.filter(isShort) : b; }
   ask(cat, hq, final) {
-    this.qq[cat] = (this.qq[cat] || []).filter((i) => i < QUESTIONS[cat].length);
-    if (!this.qq[cat].length) this.qq[cat] = this.shuffle(QUESTIONS[cat].map((_, i) => i));
-    const qi = this.qq[cat].pop(), row = QUESTIONS[cat][qi];
+    const B = this.bank(cat);
+    this.qq[cat] = (this.qq[cat] || []).filter((i) => i < B.length);
+    if (!this.qq[cat].length) this.qq[cat] = this.shuffle(B.map((_, i) => i));
+    const qi = this.qq[cat].pop(), row = B[qi];
+    if (this.mode === 'scritta') { this.q = { cat, text: row[0], options: [], correct: -1, answer: row[1], written: true, hq, final }; this.phase = 'question'; return; }
     const opts = this.shuffle(row.slice(1).map((t, i) => ({ t, ok: i === 0 })));
     this.q = { cat, text: row[0], options: opts.map((o) => o.t), correct: opts.findIndex((o) => o.ok), hq, final };
     this.phase = 'question';
   }
+  // risposta giusta: gettone / vittoria / si continua
+  applyCorrect(p, q, extra) {
+    let wedge = false, won = false; p.right++;
+    if (q.final) won = true; else if (q.hq && !p.wedges[q.cat]) { p.wedges[q.cat] = true; wedge = true; }
+    this.last = Object.assign({ seq: ++this.seq, pid: p.id, cat: q.cat, text: q.text, options: q.options, chosen: extra.chosen, correct: q.correct, ok: true, wedge, final: q.final, won }, extra.more || {});
+    this.note(`${p.name}: giusto (${D.CATS[q.cat].name})${wedge ? ' · gettone!' : ''}`);
+    this.q = null; this.review = null;
+    if (won) { this.status = 'ended'; this.phase = null; this.winnerId = p.id; return; }
+    this.phase = 'roll'; this.dice = 0;
+  }
+  applyWrong(p, q, extra) {
+    p.wrong++;
+    this.last = Object.assign({ seq: ++this.seq, pid: p.id, cat: q.cat, text: q.text, options: q.options, chosen: extra.chosen, correct: q.correct, ok: false, wedge: false, final: q.final, won: false }, extra.more || {});
+    this.note(`${p.name}: sbagliato (${D.CATS[q.cat].name})`);
+    this.q = null; this.review = null; this.endTurn();
+  }
   answer(p, a) {
     if (this.phase !== 'question' || p.id !== this.turnId) fail('Non è il momento di rispondere.');
+    const q = this.q;
+    if (q.written) {
+      const typed = String(a.text == null ? '' : a.text).trim().slice(0, 60); if (!typed) fail('Scrivi la risposta.');
+      const more = { written: true, typed, answer: q.answer };
+      if (matches(typed, q.answer)) return this.applyCorrect(p, q, { chosen: null, more });
+      // segnata sbagliata: l'iPad la mostra e la giocatrice può contestare
+      this.review = { pid: p.id, q: { cat: q.cat, text: q.text, hq: q.hq, final: q.final, options: [], correct: -1 }, typed, answer: q.answer, contested: false, votes: {} };
+      this.q = null; this.phase = 'review'; return;
+    }
     const i = Number(a.i); if (!(i >= 0 && i < 4)) fail('Risposta non valida.');
-    const q = this.q, ok = i === q.correct; let wedge = false, won = false;
-    if (ok) {
-      p.right++;
-      if (q.final) won = true;
-      else if (q.hq && !p.wedges[q.cat]) { p.wedges[q.cat] = true; wedge = true; }
-    } else p.wrong++;
-    this.last = { seq: ++this.seq, pid: p.id, cat: q.cat, text: q.text, options: q.options, chosen: i, correct: q.correct, ok, wedge, final: q.final, won };
-    this.note(`${p.name}: ${ok ? 'giusto' : 'sbagliato'} (${D.CATS[q.cat].name})${wedge ? ' · spicchio!' : ''}`);
-    this.q = null;
-    if (won) { this.status = 'ended'; this.phase = null; this.winnerId = p.id; return; }
-    if (ok) { this.phase = 'roll'; this.dice = 0; } else this.endTurn();
+    if (i === q.correct) this.applyCorrect(p, q, { chosen: i }); else this.applyWrong(p, q, { chosen: i });
+  }
+  voters() { return this.active.filter((x) => x.id !== (this.review && this.review.pid)); }
+  checkReview() {
+    const r = this.review; if (!r || !r.contested) return;
+    const v = this.voters(); if (v.some((x) => r.votes[x.id] === false)) return this.finishReview(false);
+    if (v.every((x) => r.votes[x.id] === true)) this.finishReview(true);
+  }
+  finishReview(accepted) {
+    const r = this.review, p = this.player(r.pid), more = { written: true, typed: r.typed, answer: r.answer, contested: r.contested, overruled: accepted };
+    if (accepted) this.applyCorrect(p, r.q, { chosen: null, more }); else this.applyWrong(p, r.q, { chosen: null, more });
+  }
+  reviewAct(p, a) {
+    const r = this.review; if (this.phase !== 'review' || !r) fail('Niente da controllare.');
+    if (a.type === 'next') { if (p.id !== r.pid) fail('Decide chi ha risposto.'); if (r.contested) fail('Aspetta il voto.'); return this.finishReview(false); }
+    if (a.type === 'contest') { if (p.id !== r.pid) fail('Solo chi ha risposto può contestare.'); if (r.contested) fail('Già contestata.'); r.contested = true; r.votes = {}; if (!this.voters().length) return this.finishReview(false); return; }
+    if (a.type === 'vote') { if (!r.contested) fail('Non è stata contestata.'); if (p.id === r.pid) fail('Non puoi votare la tua risposta.'); r.votes[p.id] = !!a.yes; return this.checkReview(); }
   }
   kick(id) {
     const p = this.player(id); if (!p || p.left) return;
     if (this.status === 'lobby') return this.leave(p);
     p.left = true;
+    if (this.review) { if (this.review.pid === id) this.review = null; else this.checkReview(); }
     if (this.active.length < MIN_PLAYERS) { this.status = 'ended'; this.phase = null; this.winnerId = this.active[0] ? this.active[0].id : null; return; }
     if (this.hostId === id) this.hostId = this.active[0].id;
     if (this.turnId === id) this.endTurn(); else if (this.chooserId === id && this.phase === 'finalpick') this.chooserId = this.nextActive(this.turnId).id;
@@ -119,10 +155,13 @@ class Game {
         case 'noop': break;
         case 'start': if (this.hostId !== pid) fail('Solo chi ha creato la partita può avviarla.'); this.start(); break;
         case 'goal': if (this.status !== 'lobby' || this.hostId !== pid) fail('Non puoi.'); if (![3, 4, 6].includes(Number(a.value))) fail('Valore non valido.'); this.goal = Number(a.value); break;
+        case 'level': if (this.status !== 'lobby' || this.hostId !== pid) fail('Non puoi.'); if (!['facile', 'misto', 'uni'].includes(a.value)) fail('Livello non valido.'); this.level = a.value; break;
         case 'roll': this.roll(p); break;
         case 'move': this.move(p, String(a.to)); break;
         case 'cat': this.pickCat(p, a); break;
         case 'answer': this.answer(p, a); break;
+        case 'next': case 'contest': case 'vote': this.reviewAct(p, a); break;
+        case 'mode': if (this.status !== 'lobby' || this.hostId !== pid) fail('Non puoi.'); if (!['scelta', 'scritta'].includes(a.value)) fail('Modalità non valida.'); this.mode = a.value; break;
         case 'leave': this.leave(p); break;
         default: fail('Azione sconosciuta.');
       }
@@ -143,9 +182,9 @@ class Game {
   view(pid, connected) {
     const conn = connected || new Set(), me = pid ? this.player(pid) : null;
     return {
-      title: D.TITLE, goal: this.goal, status: this.status, phase: this.phase, hostId: this.hostId, you: me ? me.id : null, turnId: this.turnId, turnNo: this.turnNo,
+      title: D.TITLE, goal: this.goal, level: this.level, mode: this.mode, review: this.review ? { pid: this.review.pid, text: this.review.q.text, cat: this.review.q.cat, final: this.review.q.final, typed: this.review.typed, answer: this.review.answer, contested: this.review.contested, votes: this.review.votes, voters: this.voters().map((x) => x.id) } : null, status: this.status, phase: this.phase, hostId: this.hostId, you: me ? me.id : null, turnId: this.turnId, turnNo: this.turnNo,
       dice: this.dice, targets: this.phase === 'move' ? this.targets : [], chooserId: this.phase === 'finalpick' ? this.chooserId : null,
-      q: this.q ? { cat: this.q.cat, text: this.q.text, options: this.q.options, hq: this.q.hq, final: this.q.final } : null,
+      q: this.q ? { cat: this.q.cat, text: this.q.text, options: this.q.options, hq: this.q.hq, final: this.q.final, written: !!this.q.written } : null,
       last: this.last, winnerId: this.winnerId, log: this.log.slice(-8),
       players: this.players.map((p) => ({ id: p.id, name: p.name, color: p.color, wedges: p.wedges, pos: p.pos, left: p.left, connected: conn.has(p.id), right: p.right, wrong: p.wrong })),
     };

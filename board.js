@@ -1,7 +1,7 @@
 (() => {
   'use strict';
   const D = window.TDATA;
-  const { h, esc, col, dot, post, confetti } = window.UI;
+  const { h, esc, col, dot, post, confetti, nodeInfo, tokens, levelName, modeName, ic, die, onCol } = window.UI;
   const $ = (s, el = document) => el.querySelector(s);
   let S = null, key = '', info = null, es = null, lastMsg = Date.now(), W = null, reveal = null, revealT = 0, shownSeq = -1;
   const L = ['A', 'B', 'C', 'D'];
@@ -44,6 +44,7 @@
     if (a) {
       if (a.status === 'lobby' && s.status === 'playing') sfx('start');
       if (s.dice && s.dice !== a.dice) sfx('dice');
+      if (s.phase === 'review' && a.phase !== 'review') sfx('bad');
       const pa = a.players.find((p) => p.id === s.turnId), pb = P(s.turnId);
       if (pa && pb && pa.pos !== pb.pos) { sfx('step'); }
       if (s.q && (!a.q || a.q.text !== s.q.text)) setTimeout(() => sfx('q'), 200);
@@ -54,34 +55,50 @@
   }
 
   // ---------- disegno ----------
-  const pieSvg = (p) => `<svg viewBox="-20 -20 40 40">${D.CATS.map((c, i) => `<path d="${window.WHEEL.pie(0, 0, 18, i)}" fill="${p.wedges[i] ? c.color : '#d9cdae'}" stroke="#14213d" stroke-width="1.6"/>`).join('')}</svg>`;
+  const verdict = (l) => (l.won ? 'Vittoria' : l.wedge ? 'Gettone conquistato' : l.ok ? (l.overruled ? 'Giusto (accettata dal voto)' : 'Giusto') : 'Sbagliato');
+  const qHead = (q) => { const c = D.CATS[q.cat]; return `<div class="qh" style="background:${c.color};color:${onCol(c.color)}">${ic(q.cat, 22)}${esc(c.name)}${q.hq ? ' · gettone' : ''}${q.final ? ' · finale' : ''}</div>`; };
   function qCard(q, last) {
-    const c = D.CATS[q.cat];
-    const opts = q.options.map((o, i) => `<div class="opt${last ? (i === last.correct ? ' ok' : i === last.chosen ? ' bad' : ' dim') : ''}"><b>${L[i]}</b>${esc(o)}</div>`).join('');
-    const res = last ? `<div class="res ${last.ok ? 'g' : 'b'}">${last.won ? '🏆 Vittoria!' : last.wedge ? '🏅 Gettone conquistato!' : last.ok ? '✓ Giusto!' : '✗ Sbagliato'}</div>` : '';
-    return `<div class="qcard"><div class="qh" style="background:${c.color}"><span style="font-size:24px">${c.icon}</span>${esc(c.name)}${q.hq ? ' · GETTONE' : ''}${q.final ? ' · FINALE' : ''}</div><div class="qt">${esc(q.text)}</div>${opts}${res}<div style="height:8px"></div></div>`;
+    let body;
+    if (q.written) body = last ? `<div class="said"><small>Ha scritto</small><b>${esc(last.typed || '—')}</b></div><div class="said"><small>Risposta giusta</small><b>${esc(last.answer || '')}</b></div>` : '<div class="typing">Sta scrivendo la risposta…</div>';
+    else body = q.options.map((o, i) => `<div class="opt${last ? (i === last.correct ? ' ok' : i === last.chosen ? ' bad' : ' dim') : ''}"><b>${L[i]}</b>${esc(o)}</div>`).join('');
+    const res = last ? `<div class="res ${last.ok ? 'g' : 'b'}">${verdict(last)}</div>` : '';
+    return `<div class="qcard">${qHead(q)}<div class="qt">${esc(q.text)}</div>${body}${res}<div style="height:8px"></div></div>`;
+  }
+  function reviewCard(r) {
+    const A = P(r.pid), voters = r.voters.map((id) => P(id)).filter(Boolean);
+    const st = !r.contested ? `Segnata sbagliata. ${esc(A.name)} può contestare.` : `Contestata: votano le altre. Se tutte dicono sì, la risposta vale.`;
+    const votes = r.contested ? `<div class="vote">${voters.map((v) => { const x = r.votes[v.id]; return `<span class="${x === true ? 'y' : x === false ? 'n' : ''}">${esc(v.name)}: ${x === true ? 'sì' : x === false ? 'no' : 'attesa'}</span>`; }).join('')}</div>` : '';
+    return `<div class="qcard">${qHead(r)}<div class="qt">${esc(r.text)}</div><div class="said"><small>${esc(A.name)} ha scritto</small><b>${esc(r.typed)}</b></div><div class="said"><small>Risposta giusta</small><b>${esc(r.answer)}</b></div><div class="res b" style="font-size:16px;text-transform:none">${st}</div>${votes}<div style="height:10px"></div></div>`;
   }
   function sideHTML() {
     const T = P(S.turnId);
     let top = '';
     if (S.status === 'playing') {
       const ph = S.phase;
-      if (reveal) top = qCard({ cat: reveal.cat, text: reveal.text, options: reveal.options, hq: false, final: reveal.final }, reveal) + `<div class="hint">${dot(P(reveal.pid).color)} ${esc(P(reveal.pid).name)} ha risposto ${reveal.chosen != null ? L[reveal.chosen] : ''}</div>`;
+      if (ph === 'review' && S.review) top = `<div class="turnbox">${dot(T.color)}<div><small>Controllo risposta</small>${esc(T.name)}</div></div>` + reviewCard(S.review);
+      else if (reveal) top = qCard({ cat: reveal.cat, text: reveal.text, options: reveal.options, hq: false, final: reveal.final, written: reveal.written }, reveal) + `<div class="hint">${dot(P(reveal.pid).color)} ${esc(P(reveal.pid).name)}${reveal.written ? '' : ' ha risposto ' + (reveal.chosen != null ? L[reveal.chosen] : '')}</div>`;
       else if (ph === 'question') top = `<div class="turnbox">${dot(T.color)}<div><small>Risponde</small>${esc(T.name)}</div></div>` + qCard(S.q);
       else {
-        const msg = { roll: 'Tira il dado!', move: S.dice ? 'Sceglie dove andare' : '', pickcat: 'Sceglie la materia', finalpick: S.chooserId ? `${esc(P(S.chooserId).name)} sceglie la materia della FINALE` : '' }[ph] || '';
-        top = `<div class="turnbox">${dot(T.color)}<div><small>Tocca a</small>${esc(T.name)}</div></div>${S.dice ? `<div class="dice"><span class="die roll" key="${S.dice}">${S.dice}</span></div>` : ''}<div class="say">${msg}</div>`;
+        const msg = { roll: 'Tira il dado', move: S.dice ? 'Sceglie dove andare' : '', pickcat: 'Sceglie la materia', finalpick: S.chooserId ? `${esc(P(S.chooserId).name)} sceglie la materia della FINALE` : '' }[ph] || '';
+        let mete = '';
+        if (ph === 'move' && S.targets && S.targets.length) {
+          const all = T.wedges.filter(Boolean).length >= S.goal, seenL = {};
+          S.targets.forEach((id) => { const i = nodeInfo(id, all, T.wedges); const k = i.title; (seenL[k] = seenL[k] || { i, n: 0 }).n++; });
+          mete = `<div class="hint">Può fermarsi su</div><div class="mete">${Object.values(seenL).sort((a, b) => a.i.pri - b.i.pri).map(({ i, n }) => `<span style="--c:${i.color}">${ic(i.icon, 17)} ${esc(i.title)}${n > 1 ? ' ×' + n : ''}</span>`).join('')}</div>`;
+        }
+        top = `<div class="turnbox">${dot(T.color)}<div><small>Tocca a</small>${esc(T.name)}</div></div>${S.dice ? `<div class="dice">${die(S.dice)}</div>` : ''}<div class="say">${msg}</div>${mete}`;
       }
     }
-    const pl = S.players.map((p) => `<div class="pl${p.id === S.turnId && S.status === 'playing' ? ' t' : ''}${p.left ? ' left' : ''}">${dot(p.color)}<span class="n">${esc(p.name)}</span>${pieSvg(p)}</div>`).join('');
-    const legend = `<div class="cats">${D.CATS.map((c) => `<div class="cat" style="background:${c.color}"><i>${c.icon}</i>${c.name}</div>`).join('')}</div>`;
-    return `${top}<div class="plist">${pl}</div>${S.status === 'playing' && !S.q && !reveal ? legend : ''}`;
+    const pl = S.players.map((p) => `<div class="pl${p.id === S.turnId && S.status === 'playing' ? ' t' : ''}${p.left ? ' left' : ''}">${dot(p.color)}<span class="n">${esc(p.name)}</span>${tokens(p)}</div>`).join('');
+    const legend = `<div class="cats">${D.CATS.map((c) => `<div class="cat" style="background:${c.color};color:${onCol(c.color)}">${ic(c.id, 20)}${c.name}</div>`).join('')}</div>`;
+    const quiet = S.status === 'playing' && !S.q && !reveal && S.phase !== 'review';
+    return `${top}<div class="plist">${pl}</div>${quiet ? legend + '<div class="legnote">Le caselle grandi, con il bordo chiaro, danno il gettone di quella materia. Ne servono ' + S.goal + ' per andare al centro.</div>' : ''}`;
   }
   function render() {
     if (!S) return;
     if (!W) { W = window.WHEEL.mount($('#wheel')); }
     W.update(S, { targets: S.phase === 'move' ? S.targets : [] });
-    $('#meta').innerHTML = `<span>Turno <b>${S.turnNo}</b></span><span>Obiettivo <b>${S.goal} gettoni</b></span>`;
+    $('#meta').innerHTML = `<span>Turno <b>${S.turnNo}</b></span><span>Obiettivo <b>${S.goal} gettoni</b></span><span>Livello <b>${levelName(S.level)}</b></span><span>Risposte <b>${modeName(S.mode)}</b></span>`;
     $('#side').innerHTML = sideHTML();
     $('#gear').onclick = openMenu; $('#rulesBtn').onclick = () => window.UI.rulesModal();
     const ov = $('.over'); if (ov) ov.remove();
@@ -89,19 +106,20 @@
   }
   function lobby() {
     let qr = ''; try { const q = window.qrcode(0, 'M'); q.addData(joinUrl()); q.make(); qr = q.createSvgTag(5, 0); } catch (e) { /* */ }
-    const chips = S.players.map((p) => `<div class="chip">${dot(p.color)}${esc(p.name)}${p.id === S.hostId ? ' ⭐' : ''}</div>`).join('') || '<span class="hint">Nessuna ancora…</span>';
-    const cl = `<div class="cats-line">${D.CATS.map((c) => `<span style="background:${c.color}">${c.icon} ${c.name}</span>`).join('')}</div>`;
-    document.body.append(h('div', { class: 'over', html: `<div class="lob"><div class="cbox left"><h2>QUIZZONE</h2>${cl}<div class="qr">${qr}</div><p class="url">${esc(joinUrl().replace(/^https?:\/\//, ''))}</p><p class="hint">Scansiona il QR, scrivi il tuo nome e scegli un colore.<br>Da 2 a 8 giocatrici · la ⭐ avvia dal telefono.</p><div class="chips">${chips}</div></div><div class="right"><h3>📖 Come si gioca</h3>${window.UI.rulesList()}</div></div>` }));
+    const chips = S.players.map((p) => `<div class="chip">${dot(p.color)}${esc(p.name)}${p.id === S.hostId ? ' (organizza)' : ''}</div>`).join('') || '<span class="hint">Nessuna ancora…</span>';
+    const cl = `<div class="cats-line">${D.CATS.map((c) => `<span style="background:${c.color};color:${onCol(c.color)}">${ic(c.id, 15)}${c.name}</span>`).join('')}</div>`;
+    const ovl = h('div', { class: 'over', html: `<div class="lob"><div class="cbox left"><h2>QUIZZONE</h2>${cl}<div class="qr">${qr}</div><p class="url">${esc(joinUrl().replace(/^https?:\/\//, ''))}</p><p class="hint">Scansiona il QR, scrivi il tuo nome e scegli un colore.<br>Da 2 a 8 giocatrici. Chi entra per prima organizza e avvia dal telefono.</p><div class="chips">${chips}</div><p class="hint" style="margin:10px 0 0">Livello <b style="color:#f2c14e">${levelName(S.level)}</b> · Risposte <b style="color:#f2c14e">${modeName(S.mode)}</b> · ${S.goal} gettoni</p></div><div class="right"><h3>Come si gioca</h3>${window.UI.quick()}<div class="lcats">${D.CATS.map((c) => `<div class="lc" style="background:${c.color};color:${onCol(c.color)}">${ic(c.id, 30)}${c.name}</div>`).join('')}</div><button class="btn ghost" id="lobRules" style="width:auto;padding:11px 26px">Leggi tutte le regole</button></div></div>` });
+    document.body.append(ovl); $('#lobRules').onclick = () => window.UI.rulesModal();
   }
   function ended() {
     if (reveal) return; const w = P(S.winnerId), rest = [...S.players].sort((a, b) => b.wedges.filter(Boolean).length - a.wedges.filter(Boolean).length);
-    document.body.append(h('div', { class: 'over', html: `<div class="cbox"><div style="font-size:70px">🏆</div><h2>${w ? esc(w.name) : '—'} ha vinto!</h2><div class="chips">${rest.map((p) => `<div class="chip">${dot(p.color)}${esc(p.name)} · ${p.right}✓ ${p.wrong}✗</div>`).join('')}</div><br><button class="btn" id="again" style="width:auto;padding:14px 40px">Nuova partita</button></div>` }));
+    document.body.append(h('div', { class: 'over', html: `<div class="cbox"><div style="color:#f2c14e">${ic('medal', 72)}</div><h2>${w ? esc(w.name) : '—'} ha vinto</h2><div class="chips">${rest.map((p) => `<div class="chip">${dot(p.color)}${esc(p.name)} · ${p.right} giuste, ${p.wrong} sbagliate</div>`).join('')}</div><br><button class="btn" id="again" style="width:auto;padding:14px 40px">Nuova partita</button></div>` }));
     $('#again').onclick = () => post('/api/board', { type: 'reset' });
   }
   function openMenu() {
     const m = $('#menu') || h('div', { id: 'menu' }); if (!m.parentNode) document.body.append(m);
     const kicks = S.players.filter((p) => !p.left).map((p) => `<div class="kick"><span>${dot(p.color)} ${esc(p.name)}</span><button class="btn small ghost" data-kick="${p.id}">Fai uscire</button></div>`).join('');
-    m.innerHTML = `<div class="menuBox"><h3>Menu</h3><button class="btn ghost" data-a="sound">${soundOn ? '🔊 Suoni attivi' : '🔇 Suoni spenti'}</button><button class="btn ghost" data-a="rules">📖 Regole</button>${S.status === 'playing' ? '<button class="btn ghost" data-a="skip">⏭ Salta il turno</button><button class="btn ghost" data-a="end">🏁 Chiudi la partita ora</button>' + kicks : ''}<button class="btn violet" data-a="reset">Ricomincia da zero</button><button class="btn" data-a="close">Chiudi</button></div>`;
+    m.innerHTML = `<div class="menuBox"><h3>Menu</h3><button class="btn ghost" data-a="sound">${soundOn ? 'Suoni attivi' : 'Suoni spenti'}</button><button class="btn ghost" data-a="rules">Regole</button>${S.status === 'playing' ? '<button class="btn ghost" data-a="skip">Salta il turno</button><button class="btn ghost" data-a="end">Chiudi la partita ora</button>' + kicks : ''}<button class="btn warn" data-a="reset">Ricomincia da zero</button><button class="btn" data-a="close">Chiudi</button></div>`;
   }
   document.addEventListener('click', async (e) => {
     const m = $('#menu'); if (!m || !m.contains(e.target)) return;
