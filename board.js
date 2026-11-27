@@ -40,7 +40,7 @@
   const joinUrl = () => { const hn = location.hostname; if (hn && hn !== 'localhost' && hn !== '127.0.0.1') return `${location.protocol}//${location.host}/play`; if (info && info.addresses && info.addresses.length) return `http://${info.addresses[0]}:${info.port}/play`; return `${location.origin}/play`; };
 
   function onState(s) {
-    const a = S; S = s;
+    const a = S; S = s; if (s.cats && D.setCats(s.cats)) { W = null; key = ''; }
     if (a) {
       if (a.status === 'lobby' && s.status === 'playing') sfx('start');
       if (s.dice && s.dice !== a.dice) sfx('dice');

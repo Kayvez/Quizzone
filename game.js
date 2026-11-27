@@ -4,6 +4,11 @@ const D = require('./data.js');
 const QUESTIONS = require('./questions.js');
 const { matches, isShort } = require('./match.js');
 class GameError extends Error {}
+// identificatore stabile di ogni domanda (posizione nel suo banco facile+difficile), per ricordare quali sono già uscite
+const GID = new Map(); QUESTIONS.easy.forEach((e, c) => e.concat(QUESTIONS.hard[c]).forEach((r, i) => GID.set(r, i)));
+const SEEN_V = QUESTIONS.easy.map((e, c) => e.length + '.' + QUESTIONS.hard[c].length).join('-');
+const bget = (b, i) => (b[i >> 3] >> (i & 7)) & 1, bset = (b, i) => { b[i >> 3] |= 1 << (i & 7); };
+const NT = D.THEMES.length;
 const MIN_PLAYERS = 2, MAX_PLAYERS = 8;
 const fail = (m) => { throw new GameError(m); };
 
@@ -13,7 +18,7 @@ class Game {
     this.players = []; this.nextId = 1; this.hostId = null;
     this.status = 'lobby'; this.phase = null; this.turnId = null; this.turnNo = 0;
     this.dice = 0; this.targets = []; this.q = null; this.chooserId = null; this.last = null; this.seq = 0;
-    this.goal = 6; this.level = 'misto'; this.mode = 'scelta'; this.review = null; this.qq = QUESTIONS.hard.map(() => []); this.winnerId = null; this.log = [];
+    this.cats = this.shuffle([...Array(NT).keys()]).slice(0, 6); this.goal = 6; this.level = 'misto'; this.mode = 'scelta'; this.review = null; this.qq = QUESTIONS.hard.map(() => []); this.seen = { v: SEEN_V, b: QUESTIONS.hard.map(() => '') }; this.winnerId = null; this.log = [];
   }
   toJSON() { const o = {}; for (const k of Object.keys(this)) if (k !== 'rng') o[k] = this[k]; return o; }
   static fromJSON(obj, rng) { const g = new Game(rng); Object.assign(g, obj); return g; }
@@ -76,19 +81,33 @@ class Game {
     if (n.kind === 'hub') { if (this.hasAll(p)) { this.chooserId = this.nextActive(p.id).id; this.phase = 'finalpick'; } else this.phase = 'pickcat'; return; }
     this.ask(n.cat, n.kind === 'hq', false);
   }
+  setCats(pid, a) {
+    if (this.status !== 'lobby' || this.hostId !== pid) fail('Non puoi.');
+    if (a.shuffle) { this.cats = this.shuffle([...Array(NT).keys()]).slice(0, 6); return; }
+    const slot = Number(a.slot), t = Number(a.theme); if (!(slot >= 0 && slot < 6 && t >= 0 && t < NT)) fail('Materia non valida.');
+    const j = this.cats.indexOf(t); if (j >= 0) this.cats[j] = this.cats[slot]; this.cats[slot] = t;
+  }
   pickCat(p, a) {
     const c = Number(a.cat); if (!(c >= 0 && c < 6)) fail('Categoria non valida.');
     if (this.phase === 'pickcat') { if (p.id !== this.turnId) fail('Non è il tuo turno.'); this.ask(c, false, false); }
     else if (this.phase === 'finalpick') { if (p.id !== this.chooserId) fail(this.chooserId === this.turnId ? 'Non puoi scegliere.' : 'Sceglie ' + this.player(this.chooserId).name + '.'); this.ask(c, false, true); }
     else fail('Non è il momento.');
   }
-  bank(cat) { const b = this.level === 'facile' ? QUESTIONS.easy[cat] : this.level === 'uni' ? QUESTIONS.hard[cat] : QUESTIONS.easy[cat].concat(QUESTIONS.hard[cat]); return this.mode === 'scritta' ? b.filter(isShort) : b; }
+  bank(cat) { const t = this.cats[cat]; const b = this.level === 'facile' ? QUESTIONS.easy[t] : this.level === 'uni' ? QUESTIONS.hard[t] : QUESTIONS.easy[t].concat(QUESTIONS.hard[t]); return this.mode === 'scritta' ? b.filter(isShort) : b; }
+  // sceglie a caso tra le domande MAI uscite (neanche nelle partite precedenti); se le ha viste tutte, ricomincia solo quella materia
+  pickQuestion(slot, B) {
+    const cat = this.cats[slot];
+    if (!this.seen || this.seen.v !== SEEN_V) this.seen = { v: SEEN_V, b: QUESTIONS.hard.map(() => '') };
+    const size = QUESTIONS.easy[cat].length + QUESTIONS.hard[cat].length, nb = (size >> 3) + 1;
+    let bits = Buffer.alloc(nb); const old = Buffer.from(this.seen.b[cat] || '', 'base64'); old.copy(bits, 0, 0, Math.min(old.length, nb));
+    let pool = []; for (let i = 0; i < B.length; i++) if (!bget(bits, GID.get(B[i]))) pool.push(i);
+    if (!pool.length) { bits = Buffer.alloc(nb); pool = B.map((_, i) => i); }
+    const qi = pool[Math.floor(this.rng() * pool.length)]; bset(bits, GID.get(B[qi]));
+    this.seen.b[cat] = bits.toString('base64'); return B[qi];
+  }
   ask(cat, hq, final) {
-    const B = this.bank(cat);
-    this.qq[cat] = (this.qq[cat] || []).filter((i) => i < B.length);
-    if (!this.qq[cat].length) this.qq[cat] = this.shuffle(B.map((_, i) => i));
-    const qi = this.qq[cat].pop(), row = B[qi];
-    if (this.mode === 'scritta') { this.q = { cat, text: row[0], options: [], correct: -1, answer: row[1], written: true, hq, final }; this.phase = 'question'; return; }
+    const B = this.bank(cat), row = this.pickQuestion(cat, B);
+    if (this.mode === 'scritta' || (this.mode === 'misto' && isShort(row) && Math.random() < 0.5)) { this.q = { cat, text: row[0], options: [], correct: -1, answer: row[1], written: true, hq, final }; this.phase = 'question'; return; }
     const opts = this.shuffle(row.slice(1).map((t, i) => ({ t, ok: i === 0 })));
     this.q = { cat, text: row[0], options: opts.map((o) => o.t), correct: opts.findIndex((o) => o.ok), hq, final };
     this.phase = 'question';
@@ -98,7 +117,7 @@ class Game {
     let wedge = false, won = false; p.right++;
     if (q.final) won = true; else if (q.hq && !p.wedges[q.cat]) { p.wedges[q.cat] = true; wedge = true; }
     this.last = Object.assign({ seq: ++this.seq, pid: p.id, cat: q.cat, text: q.text, options: q.options, chosen: extra.chosen, correct: q.correct, ok: true, wedge, final: q.final, won }, extra.more || {});
-    this.note(`${p.name}: giusto (${D.CATS[q.cat].name})${wedge ? ' · gettone!' : ''}`);
+    this.note(`${p.name}: giusto (${D.THEMES[this.cats[q.cat]].name})${wedge ? ' · gettone!' : ''}`);
     this.q = null; this.review = null;
     if (won) { this.status = 'ended'; this.phase = null; this.winnerId = p.id; return; }
     this.phase = 'roll'; this.dice = 0;
@@ -106,7 +125,7 @@ class Game {
   applyWrong(p, q, extra) {
     p.wrong++;
     this.last = Object.assign({ seq: ++this.seq, pid: p.id, cat: q.cat, text: q.text, options: q.options, chosen: extra.chosen, correct: q.correct, ok: false, wedge: false, final: q.final, won: false }, extra.more || {});
-    this.note(`${p.name}: sbagliato (${D.CATS[q.cat].name})`);
+    this.note(`${p.name}: sbagliato (${D.THEMES[this.cats[q.cat]].name})`);
     this.q = null; this.review = null; this.endTurn();
   }
   answer(p, a) {
@@ -161,7 +180,8 @@ class Game {
         case 'cat': this.pickCat(p, a); break;
         case 'answer': this.answer(p, a); break;
         case 'next': case 'contest': case 'vote': this.reviewAct(p, a); break;
-        case 'mode': if (this.status !== 'lobby' || this.hostId !== pid) fail('Non puoi.'); if (!['scelta', 'scritta'].includes(a.value)) fail('Modalità non valida.'); this.mode = a.value; break;
+        case 'cats': this.setCats(pid, a); break;
+        case 'mode': if (this.status !== 'lobby' || this.hostId !== pid) fail('Non puoi.'); if (!['scelta', 'scritta', 'misto'].includes(a.value)) fail('Modalità non valida.'); this.mode = a.value; break;
         case 'leave': this.leave(p); break;
         default: fail('Azione sconosciuta.');
       }
@@ -182,7 +202,7 @@ class Game {
   view(pid, connected) {
     const conn = connected || new Set(), me = pid ? this.player(pid) : null;
     return {
-      title: D.TITLE, goal: this.goal, level: this.level, mode: this.mode, review: this.review ? { pid: this.review.pid, text: this.review.q.text, cat: this.review.q.cat, final: this.review.q.final, typed: this.review.typed, answer: this.review.answer, contested: this.review.contested, votes: this.review.votes, voters: this.voters().map((x) => x.id) } : null, status: this.status, phase: this.phase, hostId: this.hostId, you: me ? me.id : null, turnId: this.turnId, turnNo: this.turnNo,
+      title: D.TITLE, cats: this.cats, goal: this.goal, level: this.level, mode: this.mode, review: this.review ? { pid: this.review.pid, text: this.review.q.text, cat: this.review.q.cat, final: this.review.q.final, typed: this.review.typed, answer: this.review.answer, contested: this.review.contested, votes: this.review.votes, voters: this.voters().map((x) => x.id) } : null, status: this.status, phase: this.phase, hostId: this.hostId, you: me ? me.id : null, turnId: this.turnId, turnNo: this.turnNo,
       dice: this.dice, targets: this.phase === 'move' ? this.targets : [], chooserId: this.phase === 'finalpick' ? this.chooserId : null,
       q: this.q ? { cat: this.q.cat, text: this.q.text, options: this.q.options, hq: this.q.hq, final: this.q.final, written: !!this.q.written } : null,
       last: this.last, winnerId: this.winnerId, log: this.log.slice(-8),

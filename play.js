@@ -30,7 +30,7 @@
 
   const mineNow = (s) => s && s.you && s.status === 'playing' && ((s.turnId === s.you && ['roll', 'move', 'pickcat', 'question'].includes(s.phase)) || (s.phase === 'finalpick' && s.chooserId === s.you) || (s.phase === 'review' && s.review && ((s.review.pid === s.you && !s.review.contested) || (s.review.contested && s.review.voters.includes(s.you) && s.review.votes[s.you] == null))));
   function onState(s) {
-    const prev = S; S = s;
+    const prev = S; S = s; if (s.cats) D.setCats(s.cats);
     if (s.you && !me()) return logout();
     if (prev && mineNow(s) && (!mineNow(prev) || prev.phase !== s.phase)) { buzz(s.phase === 'question' ? [60] : [90, 60, 90]); if (!(prev.turnId === s.turnId && prev.phase !== 'roll' && s.phase === 'roll')) sfx('turn'); }
     if (s.last && s.last.seq !== seenSeq && (!prev || !prev.last || prev.last.seq !== s.last.seq)) { rev = s.last; clearTimeout(revT); revT = setTimeout(() => { rev = null; render(); }, 3200); if (s.last.pid === s.you) { sfx(s.last.ok ? 'good' : 'bad'); buzz(s.last.ok ? [50, 40, 150] : [300]); } if (s.last.won && s.last.pid === s.you) confetti(130); }
@@ -57,7 +57,7 @@
   function lobbyScreen() {
     const host = S.hostId === S.you, n = S.players.length;
     return `<div class="wrap"><div class="card center"><h2>Sala d'attesa</h2><p>${n} giocatric${n === 1 ? 'e' : 'i'} · da 2 a 8</p>${S.players.map((p) => `<div class="prow">${dot(p.color)}<b>${esc(p.name)}${p.id === S.hostId ? ' (organizza)' : ''}</b></div>`).join('')}</div>
-      ${host ? `<div class="card"><h3>Livello delle domande</h3>${seg(D.LEVELS, S.level, 'data-level')}<h3>Come si risponde</h3>${seg(D.MODES, S.mode, 'data-mode')}<h3>Lunghezza partita</h3>${seg([{ id: 3, name: 'Breve', desc: '3 gettoni' }, { id: 4, name: 'Media', desc: '4 gettoni' }, { id: 6, name: 'Classica', desc: '6 gettoni' }], S.goal, 'data-goal')}</div><button class="btn" data-start ${n < 2 ? 'disabled' : ''}>Inizia la partita</button>` : `<p class="muted center">Livello: <b>${levelName(S.level)}</b> · Risposte: <b>${modeName(S.mode)}</b> · ${S.goal} gettoni.<br>Aspetta che ${esc(P(S.hostId).name)} avvii la partita…</p>`}
+      ${host ? `<div class="card"><h3>Livello delle domande</h3>${seg(D.LEVELS, S.level, 'data-level')}<h3>Come si risponde</h3>${seg(D.MODES, S.mode, 'data-mode')}<h3>Materie della partita</h3><p class="muted">Sei spicchi, sei materie. Cambiane quante vuoi.</p>${D.CATS.map((c, i) => `<div class="prow"><span class="dot" style="--c:${c.color}"></span><select class="slotsel" data-slot="${i}">${D.THEMES.map((t, ti) => `<option value="${ti}" ${S.cats[i] === ti ? 'selected' : ''}>${t.name}</option>`).join('')}</select></div>`).join('')}<button class="btn small ghost" data-shuffle>Mescola le materie</button><h3>Lunghezza partita</h3>${seg([{ id: 3, name: 'Breve', desc: '3 gettoni' }, { id: 4, name: 'Media', desc: '4 gettoni' }, { id: 6, name: 'Classica', desc: '6 gettoni' }], S.goal, 'data-goal')}</div><button class="btn" data-start ${n < 2 ? 'disabled' : ''}>Inizia la partita</button>` : `<p class="muted center">Livello: <b>${levelName(S.level)}</b> · Risposte: <b>${modeName(S.mode)}</b> · ${S.goal} gettoni.<br>Aspetta che ${esc(P(S.hostId).name)} avvii la partita…</p>`}
       <div class="card"><h2>Come si gioca</h2>${rulesList()}</div></div>`;
   }
   function meteList() {
@@ -124,6 +124,7 @@
     if ('snd' in d) { soundOn = !soundOn; localStorage.setItem('qz_psound', soundOn ? '1' : '0'); return render(); }
     if (d.to) { sfx('ok'); buzz(30); return act({ type: 'move', to: d.to }); }
     if (d.multi) { if (W) W.flash(d.multi.split(',')); return toast('Tocca una delle caselle accese sul tabellone', false); }
+    if ('shuffle' in d) return act({ type: 'cats', shuffle: true });
     if (d.level) return act({ type: 'level', value: d.level });
     if (d.mode) return act({ type: 'mode', value: d.mode });
     if ('send' in d) return sendAns();
@@ -136,5 +137,6 @@
     if (d.cat !== undefined) return act({ type: 'cat', cat: Number(d.cat) });
     if (d.ans !== undefined) { buzz(30); return act({ type: 'answer', i: Number(d.ans) }); }
   });
+  document.addEventListener('change', (e) => { const s = e.target.closest && e.target.closest('.slotsel'); if (s) act({ type: 'cats', slot: Number(s.dataset.slot), theme: Number(s.value) }); });
   connect();
 })();

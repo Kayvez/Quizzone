@@ -174,7 +174,7 @@ async function handleApi(req, res, url) {
   }
   if (route === '/api/board') {
     if (body.type === 'reset') {
-      game = new Game();
+      { const keep = game.seen; game = new Game(); if (keep) game.seen = keep; }
       broadcast();
       return json(res, 200, { ok: true });
     }
